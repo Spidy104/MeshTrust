@@ -76,11 +76,12 @@ $$ \sigma_{eff} = \sigma_{min} + (1 - TQ_{norm}) \cdot (\sigma_{max} - \sigma_{m
 ### 4. BATMAN-adv TQ Mechanics
 The $TQ$ value is derived from the **B.A.T.M.A.N. IV/V** routing protocol logic.
 
-1.  **RQ (Receive Quality)**: Moving average of received packets in a window $W=32$.
+#### RQ (Receive Quality)
+Moving average of received packets in a window $W=32$.
 
 $$ RQ = \frac{\sum_{k=0}^{W-1} \mathbb{1}_{received}(t-k)}{W} $$
 
-2.  **Asymmetry Penalty**:
+#### Asymmetry Penalty
 
 $$ TQ \approx RQ \cdot (RQ)^2 $$
 
