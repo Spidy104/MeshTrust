@@ -1,0 +1,27 @@
+# CMake
+cmake-build-*/
+build/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+*.cmake
+!CMakeLists.txt
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Compiled Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+*.out
+MeshTrust
