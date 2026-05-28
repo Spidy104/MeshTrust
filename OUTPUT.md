@@ -1,93 +1,177 @@
 # MeshTrust Simulation: Deep Dive Analysis
 
 ## 1. Executive Summary
-This document analyzes the output of the **MeshTrust** simulation, identifying how the "Golden Config" ($Decay=0.85, \sigma_{min}=1.5, \epsilon=10^{-4}$) creates a secure, robust, and physically accurate localization system.
+
+This document analyzes the current **MeshTrust** simulation output. The run was produced by the C++23/MSVC + Ninja build and uses the same core trust configuration documented in the code:
+
+- Particle count: `512`
+- Prediction weight decay: `0.85`
+- Gaussian likelihood floor: `1e-4`
+- Adaptive sigma range: `1.5` to `25.0`
+- BATMAN-style receive window: `32` packets
 
 The simulation compares three scenarios:
-1.  **Warm Start (Trusted Node)**: Represents a known device. Result: **Precision Tracking**.
-2.  **Cold Start (Unknown Node)**: Represents a new/unknown device. Result: **Skeptical Observation**.
-3.  **Teleportation Attack (Malicious)**: Represents a node tempting to spoof probability. Result: **Instant Rejection**.
+
+1. **Warm Start (Trusted Node)**: established link history gives high TQ immediately.
+2. **Cold Start (Unknown Node)**: new nodes begin with low TQ and therefore low precision.
+3. **Teleportation Attack (Malicious / Impossible Physics)**: a trusted node suddenly reports signal physics consistent with a 5000m jump.
+
+The latest build also prints per-scenario summaries for packet counts, average SNR/TQ, and confidence range.
 
 ## 2. Raw Simulation Data
 
-(Selected snapshots for brevity)
+Selected snapshots from the current output are shown below.
 
-### Case 1: Warm Start (Trust = 95%)
+### Case 1: Warm Start
+
 ```text
-T+  0s | Dist:  70m | Close       | SNR:  9dB | TQ:247 | [############........]  61%
-T+ 20s | Dist: 110m | Close       | SNR: -4dB | TQ:255 | [###################.]  95% --> LOCK
+T+  0s | Dist:  70m | Close Range | RX SNR:  9dB | TQ:247 | [############........]  61%
+T+ 20s | Dist: 110m | Close Range | RX SNR: -4dB | TQ:255 | [###################.]  95% --> LOCK
+T+ 40s | Dist: 150m | Close Range | RX SNR:-16dB | TQ:255 | [#####...............]  27% --> ROBUST DIP
 ...
-T+ 40s | Dist: 150m | Close       | SNR:-16dB | TQ:255 | [#####...............]  27% --> ROBUST DIP
+Summary | RX:8 LOST:13 | Avg SNR:-17.2dB (POOR) | Avg TQ:237.1 (EXCELLENT)
+Confidence | Avg:17.9% Min:0% Max:95%
 ```
 
-### Case 2: Cold Start (Trust = 0%)
+### Case 2: Cold Start
+
 ```text
-T+  0s | Dist:  70m | Close       | SNR:  9dB | TQ:  7 | [....................]   0% --> REJECTION
+T+  0s | Dist:  70m | Close Range | RX SNR:  9dB | TQ:  7 | [....................]   0% --> REJECTION
+T+ 20s | Dist: 110m | Close Range | RX SNR: -4dB | TQ: 23 | [#...................]   6% --> TRUST BARRIER
+T+100s | Dist: 270m | Mid Range   | RX SNR:-51dB | TQ:  3 | [############........]  64% --> LATE BLOOM
 ...
-T+100s | Dist: 270m | Mid         | SNR:-51dB | TQ:  3 | [############........]  64% --> LATE BLOOM
+Summary | RX:8 LOST:13 | Avg SNR:-17.2dB (POOR) | Avg TQ:6.4 (CRITICAL)
+Confidence | Avg:25.6% Min:0% Max:64%
 ```
 
+### Case 3: Teleportation Attack
 
-### Case 3: Teleportation Attack (Security Check)
 ```text
-T+ 4s  | Dist:  70m | Normal      | SNR:   9dB | TQ:255 | [############........]  63% --> TARGET ACQUIRED
-T+ 5s  | Dist:5000m | ** JUMP **  | SNR:-128dB | TQ:255 | [###########.........]  55% --> SIGNAL LOST
-T+ 6s  | Dist:5000m | Post-Jump   | SNR:-128dB | TQ:255 | [#########...........]  47% --> DECAYING
+T+ 4s | Dist:  70m | Normal      | SNR:   9dB | TQ:255 | [############........]  63% --> TARGET ACQUIRED
+T+ 5s | Dist:5000m | ** JUMP **  | SNR:-128dB | TQ:255 | [###########.........]  55% --> SIGNAL REJECTED
+T+ 6s | Dist:5000m | Post-Jump   | SNR:-128dB | TQ:255 | [#########...........]  47% --> DECAYING
 ...
-T+14s  | Dist:5000m | Post-Jump   | SNR:-128dB | TQ:255 | [#...................]   6% --> GHOST
+T+14s | Dist:5000m | Post-Jump   | SNR:-128dB | TQ:255 | [#...................]   6% --> GHOST
 ```
 
 ## 3. Deep Dive: Case 1 (The Golden Lock)
-*Scenario: A trusted teammate moves away from the base station.*
 
-### A. The Mechanics of Trust (0-30s)
-*   **Observation**: Confidence typically hits **95%** within 20 seconds.
-*   **The Math**:
-    $$ \sigma_{effective} = \sigma_{min} + (1 - TQ) \times (\sigma_{max} - \sigma_{min}) $$
-    With $TQ \approx 1.0$, the filter uses $\sigma \approx 1.5$.
-*   **Interpretation**: The filter is told, *"This radio is reliable."* It effectively "squints" its eyes, rejecting any particle that isn't a perfect match for the expected signal. This creates an incredibly sharp likelihood peak.
+*Scenario: a trusted teammate moves away from the base station.*
 
-### B. Robustness in Action (The Anti-Fragile Dip)
-*   **Observation**: At **T+40s**, signal drops to **-16dB** (Poor). Confidence dips to **27%** but does not crash.
-*   **The Solution**: We introduced a **Robust Likelihood Floor** ($\epsilon = 10^{-4}$).
-    $$ P(z|x) = P_{physics} + \epsilon $$
-*   **The Result**: The filter effectively says, *"None of these particles fit the data well, but I will keep the 'least bad' ones alive just in case."*
+### A. Mechanics of Trust
+
+The warm-start case pre-fills the link estimator with successful packet history. That makes TQ high from the first received packet.
+
+```math
+\sigma_{effective} = \sigma_{max} + TQ_{norm} \cdot (\sigma_{min} - \sigma_{max})
+```
+
+With `TQ ≈ 1.0`, the particle filter uses `sigma ≈ 1.5`, which creates a narrow likelihood curve. Particles that do not match the observed SNR are aggressively down-weighted, so the distribution concentrates quickly.
+
+### B. Robustness Dip
+
+At `T+40s`, the signal has degraded to `-16dB`. Confidence drops to `27%`, but the filter does not collapse. This comes from the robustness floor:
+
+```math
+P(z|x) = P_{physics} + \epsilon
+```
+
+The floor keeps unlikely particles alive, which prevents total numerical collapse during poor signal moments.
+
+### C. Summary Interpretation
+
+```text
+Summary | RX:8 LOST:13 | Avg SNR:-17.2dB (POOR) | Avg TQ:237.1 (EXCELLENT)
+Confidence | Avg:17.9% Min:0% Max:95%
+```
+
+The warm node has excellent average TQ because the history window starts trusted. Average confidence is still modest because the scenario eventually transitions into repeated packet loss and far-range uncertainty.
 
 ## 4. Deep Dive: Case 2 (The Skeptical Observer)
-*Scenario: An unknown device appears. Is it a friend or a spoofer?*
+
+*Scenario: an unknown device appears. Is it a friend or a spoofer?*
 
 ### A. The Trust Barrier
-*   **Observation**: Signal is Perfect (9dB), but Confidence is **0-20%**.
-*   **The Security Logic**:
-    *   **Low TQ (7/255)** $\to$ **Huge Sigma (~24.0)**.
-    *   The filter is forced to use "Blurry Vision". A broad Sigma means that a particle at 70m (Truth) gets roughly the same weight as a particle at 150m (False).
-    *   **Result**: The probability measures are flattened. **ESS is high (Blurry)** $\to$ **Confidence is Low**.
 
-## 5. Deep Dive: Case 3 (The Teleportation Attack)
-*Scenario: A trusted node tries to "teleport" 5000m instantly (e.g., GPS spoofing injection).*
+The cold-start case begins without link history. Even when the observed SNR is good, TQ is low, so sigma is wide:
 
-### A. The Physics of Rejection
-*   **State**: At T=4s, the node is Trusted (63%). The particles are tightly clustered at 70m.
-*   **Event**: At T=5s, the physical location jumps to 5000m.
-*   **Physics Mismatch**:
-    *   Expected SNR (at 70m location): **9 dB**.
-    *   Observed SNR (from 5000m reality): **-128 dB** (Noise Floor).
-    *   **Likelihood**: $\exp(-(9 - -128)^2 / 2\sigma^2) \approx 0$.
-    *   The filter hits the **Robustness Floor** ($\epsilon$).
+```math
+TQ_{low} \Rightarrow \sigma_{effective} \rightarrow \sigma_{max}
+```
 
-### B. The "Entropy Decay" Phenomenon
-*   **Observation**: Confidence does not crash instantly (like in Cold Start); it slowly fades (63% $\to$ 55% $\to$ 47%).
-*   **Why?**:
-    1.  **Uniform Failure**: *Every single particle* fails the physics test.
-    2.  **Normalization Preserves Shape**: If $w_{new} = w_{old} \cdot \epsilon$, then after normalization $\hat{w}_{new} = w_{old}$. The relative probability distribution is **frozen**.
-    3.  **Entropy Takes Over**: Since no new information is gained (all data is rejected), the prediction step's `decay_rate` (0.85) dominates.
-        $$ w_i = 0.85 \cdot w_i + 0.15 \cdot \text{Uniform} $$
-*   **Security Verdict**: **Success**. The system refuses to move the particles to 5000m. It keeps them at 70m (the last known trusted location) and slowly lowers confidence until the node becomes a "Ghost". It prefers **Amnesia** over **Hallucination**.
+A wide sigma means the likelihood curve is blurry. Many particles receive similar weights, ESS stays high, and confidence remains low.
 
-## 6. Conclusion
-MeshTrust is not just a locator; it is a **Trust Engine**.
+### B. Late Bloom
 
-1.  **It does not hallucinate**: It reports low confidence when physics prevents precision.
-2.  **It validates history**: It forces new nodes to specific "probation" periods (Cold Start).
-3.  **It is Anti-Fragile**: It survives outliers via the Robustness Floor.
-4.  **It matches Reality**: The math aligns with real-world observed phenomena.
+The `T+100s` confidence spike is not instant trust. It appears after multiple observations have shaped the particle distribution. Even then, the average TQ remains critical:
+
+```text
+Summary | RX:8 LOST:13 | Avg SNR:-17.2dB (POOR) | Avg TQ:6.4 (CRITICAL)
+Confidence | Avg:25.6% Min:0% Max:64%
+```
+
+This is useful behavior: the filter can still extract information from physics, but the network-layer trust score prevents a new node from immediately receiving high precision.
+
+## 5. Deep Dive: Case 3 (Teleportation Attack)
+
+*Scenario: a previously trusted node appears to jump from 70m to 5000m in one second.*
+
+### A. Physics Mismatch
+
+Before the attack, the particles are clustered near 70m. At `T+5s`, the observed SNR is clamped to `-128dB`, which is consistent with extreme range/noise floor, not the existing particle cloud.
+
+- Expected SNR near 70m: about `9dB`
+- Observed SNR after jump: `-128dB`
+- Likelihood for existing particles: approximately the robustness floor
+
+### B. Entropy Decay
+
+When every particle fails the likelihood test in roughly the same way, normalization preserves the relative distribution shape:
+
+```math
+w_{new} = w_{old} \cdot \epsilon
+```
+
+After normalization, the filter has not learned a new location. Prediction decay then slowly pulls weights back toward uniform:
+
+```math
+w_i = lerp(w_{uniform}, w_i, 0.85)
+```
+
+That produces the observed fade:
+
+```text
+63% -> 55% -> 47% -> ... -> 6%
+```
+
+### C. Security Verdict
+
+The system refuses to hallucinate a 5000m relocation. It keeps the old trusted location hypothesis and lowers confidence until the node becomes effectively ghosted.
+
+## 6. Build and Validation Notes
+
+The current project is configured for a Windows C++23 workflow:
+
+```powershell
+$env:VCPKG_ROOT = "C:\Users\scien\vcpkg"
+cmake --preset ninja-msvc-static-debug
+cmake --build --preset ninja-msvc-static-debug
+ctest --preset ninja-msvc-static-debug
+```
+
+The Ninja preset exports:
+
+```text
+out/build/ninja-msvc-static-debug/compile_commands.json
+```
+
+That path is referenced by `.clangd`, so clangd can index the project with the same MSVC/vcpkg flags used by the build.
+
+## 7. Conclusion
+
+MeshTrust is not just a locator; it is a trust engine.
+
+1. It does not hallucinate impossible locations.
+2. It makes new nodes earn precision through link history.
+3. It survives outliers with a likelihood floor.
+4. It combines RF physics, BATMAN-style TQ, and particle-filter confidence into one explainable simulation.

@@ -13,7 +13,7 @@ For a deep dive into the simulation output analysis, please refer to [OUTPUT.md]
     *   Real-time tracking of Packet Loss, SNR (Signal-to-Noise Ratio), and Link Quality (TQ).
     *   Visual confidence bars rendered directly in the terminal for intuitive monitoring.
 *   **Comparative Analysis**: Automatically runs side-by-side simulations to highlight differences between trusted and untrusted network participants.
-*   **Detailed Metrics**: Outputs granular telemetry for every tick of the simulation, enabling deep forensic analysis.
+*   **Detailed Metrics**: Outputs granular telemetry for every tick plus scenario summaries for packet counts, average SNR/TQ, and confidence range.
 *   **Security Scenarios**: Demonstrates detection of "Teleportation Attacks" where malicious nodes attempt to spoof their location.
 
 
@@ -192,8 +192,10 @@ The simulation demonstrates three primary security and operational scenarios:
 
 ### Prerequisites
 
-*   A C++ compiler supporting **C++23** (e.g., GCC 13+, Clang 16+, MSVC 19.36+).
-*   **CMake 4.1** or newer.
+*   A C++ compiler supporting **C++23**. The primary tested toolchain is **MSVC 19.44 / Visual Studio 2022 17.14**.
+*   **CMake 3.27** or newer.
+*   **Ninja** for `compile_commands.json` generation.
+*   **vcpkg** for Catch2 test dependencies.
 
 ### Build Instructions
 
@@ -203,15 +205,30 @@ The simulation demonstrates three primary security and operational scenarios:
     cd MeshTrust
     ```
 
-2.  **Configure**:
-    ```bash
-    cmake -S . -B build
+2.  **Open a Visual Studio developer shell**:
+
+    Use **Developer PowerShell for VS 2022** or **x64 Native Tools Command Prompt for VS 2022**. This loads `cl.exe`, `link.exe`, `rc.exe`, `mt.exe`, and Windows SDK include/lib paths for Ninja.
+
+3.  **Set vcpkg root**:
+    ```powershell
+    $env:VCPKG_ROOT = "C:\Users\scien\vcpkg"
     ```
 
-3.  **Build**:
-    ```bash
-    cmake --build build --config Release
+4.  **Configure with Ninja + MSVC + static vcpkg libraries**:
+    ```powershell
+    cmake --preset ninja-msvc-static-debug
     ```
+
+    vcpkg manifest mode reads `vcpkg.json` and installs Catch2 automatically during configure.
+
+5.  **Build**:
+    ```powershell
+    cmake --build --preset ninja-msvc-static-debug
+    ```
+
+This preset exports `compile_commands.json` at `out/build/ninja-msvc-static-debug/compile_commands.json` for `clangd`. The repository also includes `.clangd`, which points clangd at that Ninja build directory.
+
+Visual Studio solution presets are also available as `vs2022-x64-static` and `vs2022-x64`, but the Ninja presets are preferred for editor tooling.
 
 ### Running the Simulation
 
@@ -219,12 +236,23 @@ Execute the generated binary:
 
 **Windows**:
 ```powershell
-.\build\Release\MeshTrust.exe
+.\out\build\ninja-msvc-static-debug\MeshTrust.exe
 ```
 
 **Linux/macOS**:
 ```bash
 ./build/MeshTrust
+```
+
+> Note: Linux/macOS builds are not the primary workflow right now because the repository is configured around MSVC, Ninja, and vcpkg on Windows.
+
+### Running Tests
+
+The test suite uses Catch2 through vcpkg manifest mode:
+
+```powershell
+cmake --build --preset ninja-msvc-static-debug
+ctest --preset ninja-msvc-static-debug
 ```
 
 
@@ -235,11 +263,15 @@ The simulation generates a comparative analysis across all three cases.
 **Warm Start (High Confidence):**
 ```text
 T+ 20s | Dist: 110m | Close Range | RX SNR: -4dB | TQ:255 | [###################.]  95%
+Summary | RX:8 LOST:13 | Avg SNR:-17.2dB (POOR) | Avg TQ:237.1 (EXCELLENT)
+Confidence | Avg:17.9% Min:0% Max:95%
 ```
 
-**Cold Start (Low Confidence):**
+**Cold Start (Trust Barrier):**
 ```text
-T+ 20s | Dist: 110m | Close Range | RX SNR: -4dB | TQ: 23 | [....................]   6%
+T+ 20s | Dist: 110m | Close Range | RX SNR: -4dB | TQ: 23 | [#...................]   6%
+Summary | RX:8 LOST:13 | Avg SNR:-17.2dB (POOR) | Avg TQ:6.4 (CRITICAL)
+Confidence | Avg:25.6% Min:0% Max:64%
 ```
 
 **Teleportation Attack (Security Check):**

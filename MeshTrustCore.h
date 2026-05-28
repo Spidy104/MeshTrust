@@ -6,15 +6,25 @@
 #include <cstdint>
 #include <concepts>
 #include <span>
+#include <numeric>
 #include <random>
 
 #include "PCG.h"
 
 namespace Config {
-    constexpr auto MAX_PARTICLES = 512;
-    constexpr float WALKING_SPEED_MPS = 1.5f; // meters per second
-    constexpr float MAX_GRID_SIZE = 2000.0f; // meters
-    constexpr float NOISE_FLOOR_DBM = -120.0f;
+    inline constexpr auto MAX_PARTICLES = 512UZ;
+    inline constexpr float WALKING_SPEED_MPS = 1.5f; // meters per second
+    inline constexpr float MAX_GRID_SIZE = 2000.0f; // meters
+    inline constexpr float TX_POWER_DBM = 20.0f;
+    inline constexpr float NOISE_FLOOR_DBM = -120.0f;
+    inline constexpr float LORA_FREQUENCY_MHZ = 915.0f;
+    inline constexpr float FSPL_REFERENCE_DB = 27.55f;
+    inline constexpr float WEIGHT_FLOOR = 1e-4f;
+    inline constexpr float WEIGHT_EPSILON = 1e-9f;
+    inline constexpr float SIGMA_MIN = 1.5f;
+    inline constexpr float SIGMA_MAX = 25.0f;
+    inline constexpr float WEIGHT_DECAY_RATE = 0.85f;
+    inline constexpr float HOP_PENALTY_BASE = 0.8f;
 }
 
 struct Particle {
@@ -35,9 +45,9 @@ struct Packet_Metadata {
 
 
 template <typename T>
-concept PhysicsModel = requires(T m, float distance) {
-  {m.calculate_expected_snr(distance)} -> std::convertible_to<float>;
-  {m.name()} -> std::convertible_to<const char*>;
+concept PhysicsModel = requires(float distance) {
+    { T::calculate_expected_snr(distance) } -> std::convertible_to<float>;
+    { T::name() } -> std::same_as<const char*>;
 };
 
 struct SubUrbanModel {
@@ -46,11 +56,13 @@ struct SubUrbanModel {
     }
     static constexpr float SYSTEM_LOSS_DB = 50.0f;
 
-    static constexpr float calculate_expected_snr(float dist_m) {
+    static float calculate_expected_snr(float dist_m) {
         dist_m = std::max(dist_m, 1.0f);
-        float path_loss = 20.0f * std::log10(dist_m) + 20.0f * std::log10(915.0f) - 27.55f;
+        float path_loss = 20.0f * std::log10(dist_m)
+            + 20.0f * std::log10(Config::LORA_FREQUENCY_MHZ)
+            - Config::FSPL_REFERENCE_DB;
         path_loss += dist_m * 0.08f;
-        return 20.0f - path_loss - Config::NOISE_FLOOR_DBM - SYSTEM_LOSS_DB;
+        return Config::TX_POWER_DBM - path_loss - Config::NOISE_FLOOR_DBM - SYSTEM_LOSS_DB;
     }
 };
 
@@ -58,34 +70,36 @@ struct UrbanCanyonModel {
     static constexpr const char* name() { return "Deep Urban Canyon"; }
     static constexpr float SYSTEM_LOSS_DB = 44.0f;
 
-    static constexpr float calculate_expected_snr(float dist_m) {
+    static float calculate_expected_snr(float dist_m) {
         dist_m = std::max(1.0f, dist_m);
-        float path_loss = 20.0f * std::log10(dist_m) + 20.0f * std::log10(915.0f) - 27.55f;
+        float path_loss = 20.0f * std::log10(dist_m)
+            + 20.0f * std::log10(Config::LORA_FREQUENCY_MHZ)
+            - Config::FSPL_REFERENCE_DB;
         path_loss += dist_m * 0.25f; // Heavy penalty
-        return 20.0f - path_loss - Config::NOISE_FLOOR_DBM - SYSTEM_LOSS_DB;
+        return Config::TX_POWER_DBM - path_loss - Config::NOISE_FLOOR_DBM - SYSTEM_LOSS_DB;
     }
 };
 
 template <PhysicsModel Phys>
 class ConfidenceEstimator {
 public:
-    explicit ConfidenceEstimator(const uint64_t seed = 0xDEADBEEF) : rng(seed) {};
+    explicit ConfidenceEstimator(const uint64_t seed = 0xDEADBEEF) : rng(seed) {}
 
     void init(const float start_x, const float start_y, const float uncertainty_radius) {
-        [[maybe_unused]] std::uniform_real_distribution dist(0.0f, 1.0f);
+        std::uniform_real_distribution dist(0.0f, 1.0f);
         std::ranges::for_each(particles, [&](Particle& p) {
             p.x = start_x + (dist(rng) - 0.5f) * 2.0f * uncertainty_radius;
             p.y = start_y + (dist(rng) - 0.5f) * 2.0f * uncertainty_radius;
-            p.weight = 1.0f / Config::MAX_PARTICLES;
+            p.weight = 1.0f / static_cast<float>(Config::MAX_PARTICLES);
         });
         is_initialized = true;
     }
 
     void predict(const float dt_seconds) {
         if (!is_initialized) return;
-        [[maybe_unused]] const float diffusion_distance = Config::WALKING_SPEED_MPS * dt_seconds;
-        [[maybe_unused]] std::uniform_int_distribution coin_flip(0, 1);
-        [[maybe_unused]] std::uniform_real_distribution jitter(-0.5f, 0.5f);
+        const float diffusion_distance = Config::WALKING_SPEED_MPS * dt_seconds;
+        std::uniform_int_distribution coin_flip(0, 1);
+        std::uniform_real_distribution jitter(-0.5f, 0.5f);
 
         std::ranges::for_each(particles, [&](Particle& p) {
             // Spatial diffusion
@@ -93,21 +107,24 @@ public:
             else { p.y += jitter(rng) * diffusion_distance; }
             p.x = std::clamp(p.x, 0.0f, Config::MAX_GRID_SIZE);
             p.y = std::clamp(p.y, 0.0f, Config::MAX_GRID_SIZE);
-            constexpr float decay_rate = 0.85f;
-            const float uniform_weight = 1.0f / Config::MAX_PARTICLES;
-            p.weight = decay_rate * p.weight + (1.0f - decay_rate) * uniform_weight;
+            const float uniform_weight = 1.0f / static_cast<float>(Config::MAX_PARTICLES);
+            p.weight = std::lerp(uniform_weight, p.weight, Config::WEIGHT_DECAY_RATE);
         });
         update_confidence_stats();
     }
 
     // Recalculate ESS and Confidence
     void update_confidence_stats() {
-        float sum_sq = 0.0f;
-        for (const auto& p : particles) {
-            sum_sq += p.weight * p.weight;
-        }
-        effective_sample_size = (sum_sq > 1e-9f) ? (1.0f / sum_sq) : Config::MAX_PARTICLES;
-        
+        const float sum_sq = std::transform_reduce(
+            particles.begin(), particles.end(),
+            0.0f,
+            std::plus<> {},
+            [](const Particle& p) { return p.weight * p.weight; });
+
+        effective_sample_size = (sum_sq > Config::WEIGHT_EPSILON)
+            ? (1.0f / sum_sq)
+            : static_cast<float>(Config::MAX_PARTICLES);
+
         const float N = static_cast<float>(Config::MAX_PARTICLES);
         const float conf = (N - effective_sample_size) / (N - 1.0f);
         current_confidence = static_cast<uint8_t>(std::clamp(conf * 100.0f, 0.0f, 100.0f));
@@ -115,36 +132,32 @@ public:
 
     void update(const Packet_Metadata& packet) {
         if (!is_initialized) return;
-        Phys physics_engine;
         float total_weight {0.0f};
 
         const float tq_normalized = static_cast<float>(packet.bat_tq) / 255.0f;
-        const float sigma_min = 1.5f;   // Very strict when signal is good
-        const float sigma_max = 25.0f;  // Very loose when signal is bad
-        const float sigma = sigma_min + (1.0f - tq_normalized) * (sigma_max - sigma_min);
+        const float sigma = std::lerp(Config::SIGMA_MAX, Config::SIGMA_MIN, tq_normalized);
         const float sigma_sq = sigma * sigma;
 
         for (auto& p : particles) {
-            float dist = std::hypot(p.x, p.y);
-            const float expected_snr = physics_engine.calculate_expected_snr(dist);
+            float dist = std::hypotf(p.x, p.y);
+            const float expected_snr = Phys::calculate_expected_snr(dist);
             const float snr_delta = std::abs(expected_snr - static_cast<float>(packet.snr));
-            const float w_floor = 1e-4f;
-            const float w_phys = std::exp(-(snr_delta * snr_delta) / (2.0f * sigma_sq)) + w_floor;
-            const float w_hop = std::pow(0.8f, packet.hop_count);
+            const float w_phys = std::expf(-(snr_delta * snr_delta) / (2.0f * sigma_sq)) + Config::WEIGHT_FLOOR;
+            const float w_hop = std::powf(Config::HOP_PENALTY_BASE, static_cast<float>(packet.hop_count));
             p.weight *= (w_phys * w_hop);
             total_weight += p.weight;
         }
 
-        if (total_weight > 1e-9f) {
+        if (total_weight > Config::WEIGHT_EPSILON) {
             float inv_weight {1.0f / total_weight};
             std::ranges::for_each(particles, [inv_weight](auto& p){ p.weight *= inv_weight; });
         } else {
-            float uniform = 1.0f / Config::MAX_PARTICLES;
+            float uniform = 1.0f / static_cast<float>(Config::MAX_PARTICLES);
             std::ranges::for_each(particles, [uniform](auto& p){ p.weight = uniform; });
         }
 
         update_confidence_stats();
-        if (effective_sample_size < (Config::MAX_PARTICLES / 4.0f)) {
+        if (effective_sample_size < (static_cast<float>(Config::MAX_PARTICLES) / 4.0f)) {
             resample();
         }
     }
@@ -166,20 +179,20 @@ private:
 
     void resample() {
         std::array<Particle, Config::MAX_PARTICLES> new_particles;
-        std::uniform_real_distribution dist(0.0f, 1.0f / Config::MAX_PARTICLES);
+        std::uniform_real_distribution dist(0.0f, 1.0f / static_cast<float>(Config::MAX_PARTICLES));
 
         const float r = dist(rng);
         float c = particles[0].weight;
         size_t i = 0;
 
         for (size_t m = 0; m < Config::MAX_PARTICLES; m++) {
-            const float u = r + static_cast<float>(m) / Config::MAX_PARTICLES;
+            const float u = r + static_cast<float>(m) / static_cast<float>(Config::MAX_PARTICLES);
             while (u > c && i < Config::MAX_PARTICLES - 1) {
                 i++;
                 c += particles[i].weight;
             }
             new_particles[m] = particles[i];
-            new_particles[m].weight = 1.0f / Config::MAX_PARTICLES;
+            new_particles[m].weight = 1.0f / static_cast<float>(Config::MAX_PARTICLES);
         }
         particles = new_particles;
     }

@@ -4,9 +4,10 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace NetworkLogic {
-    constexpr int WINDOW_SIZE = 32; // Track last 32 packets
+    inline constexpr int WINDOW_SIZE = 32; // Track last 32 packets
     /**
      * @brief Passive Link Quality Estimator (BATMAN-IV Inspired)
      * Tracks sequence numbers to detect packet loss without active pinging.
@@ -24,10 +25,12 @@ namespace NetworkLogic {
          * Useful for short simulations where we want to skip the "cold start" phase.
          * @param fill_ratio Percentage of window to pre-fill (0.0 to 1.0)
          */
-     void warm_start(const float fill_ratio = 0.75f, uint32_t start_seq = 0) {
+        void warm_start(const float fill_ratio = 0.75f, uint32_t start_seq = 0) {
             // Fill lower bits with 1s (received packets)
             const int bits_to_set = static_cast<int>(WINDOW_SIZE * std::clamp(fill_ratio, 0.0f, 1.0f));
-            history_window = (1U << bits_to_set) - 1;  // Create mask with N lower bits set
+            history_window = bits_to_set == WINDOW_SIZE
+                ? std::numeric_limits<uint32_t>::max()
+                : ((1U << bits_to_set) - 1U);  // Create mask with N lower bits set
             last_seq = start_seq;
             initialized = true;
         }
@@ -84,7 +87,7 @@ namespace NetworkLogic {
             // Apply cubic penalty to emphasize the poor signal quality.
             float tq_score = rq;
             if (snr < -5) {
-                tq_score = rq * std::pow(rq, 2.0f);  // Equivalent to rq^3
+                tq_score = rq * std::powf(rq, 2.0f);  // Equivalent to rq^3
             }
             return static_cast<uint8_t>(std::clamp(tq_score * 255.0f, 0.0f, 255.0f));
         }

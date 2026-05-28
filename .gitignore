@@ -1,11 +1,37 @@
-# CMake
+# CMake / build trees
 cmake-build-*/
 build/
+out/
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
+CTestTestfile.cmake
+Testing/
 *.cmake
 !CMakeLists.txt
+
+# Ninja
+.ninja_deps
+.ninja_log
+build.ninja
+rules.ninja
+
+# vcpkg manifest installs inside build directories
+vcpkg_installed/
+
+# Visual Studio / MSVC
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.ilk
+*.pdb
+*.idb
+*.obj
+*.lib
+*.exp
+*.res
 
 # IDEs
 .idea/
@@ -18,10 +44,14 @@ cmake_install.cmake
 Thumbs.db
 Desktop.ini
 
-# Compiled Binaries
+# Compiled binaries
 *.exe
 *.dll
 *.so
 *.dylib
 *.out
 MeshTrust
+MeshTrustTests
+
+# Source directories that must always be tracked
+!tests/

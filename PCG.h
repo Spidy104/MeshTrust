@@ -4,6 +4,7 @@
 
 #ifndef MESHTRUST_PCG_H
 #define MESHTRUST_PCG_H
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <random>
@@ -69,8 +70,7 @@ struct PCG {
         // opbits = 5, so shift is 64 - 5 = 59
         const auto rot = static_cast<uint32_t>(old_state >> 59u);
 
-        // 3. Manual Rotate Right (rotr) to avoid dependency
-        return (xorshifted >> rot) | (xorshifted << (-rot & 31));
+        return std::rotr(xorshifted, static_cast<int>(rot));
     }
 };
 
